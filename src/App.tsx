@@ -54,6 +54,7 @@ import {
   type PublishedManifest,
   libraryDrift,
   type LibraryDrift,
+  toolVersions,
 } from "./lib/tauri";
 import {
   clearIdentity,
@@ -500,6 +501,18 @@ export default function App() {
     keyringBackend()
       .then(setKeyringStore)
       .catch(() => setKeyringStore("unknown"));
+  }, []);
+
+  // Which ffmpeg the app is really driving. Fetched once, not per render: it
+  // costs a spawn on the Rust side the first time. Shown only beside a
+  // sampling failure, where it is the difference between a report someone can
+  // act on from another machine and twenty identical lines of "Conversion
+  // failed!".
+  const [tools, setTools] = useState<string[]>([]);
+  useEffect(() => {
+    toolVersions()
+      .then(setTools)
+      .catch(() => setTools([]));
   }, []);
 
   // Forget the nsec from the OS keychain — the header chip's action, replacing
@@ -1197,6 +1210,11 @@ export default function App() {
                   {sampleErrors.length} file
                   {sampleErrors.length === 1 ? "" : "s"} could not be sampled
                 </p>
+                {tools.length > 0 && (
+                  <p className="mt-0.5 font-mono text-[10px] text-muted break-all">
+                    {tools.join(" \u00b7 ")}
+                  </p>
+                )}
                 <ul className="mt-1.5 space-y-0.5 font-mono text-[11px] text-fg/75 max-h-40 overflow-y-auto">
                   {sampleErrors.map((e, i) => (
                     <li key={i} className="break-all">

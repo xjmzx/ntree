@@ -582,3 +582,14 @@ export async function trashDestFiles(
 ): Promise<number> {
   return invoke<number>("trash_dest_files", { dest, root, paths });
 }
+
+/// Which ffmpeg and ffprobe the app is actually driving, one line each:
+/// `ffmpeg 9.1 (/opt/homebrew/bin/ffmpeg)`.
+///
+/// Shown beside a sampling failure. The app's behaviour is partly its host's —
+/// these binaries are not shipped with it and change under it without a
+/// release — so a failure report that does not name them is a report nobody
+/// can act on from another machine.
+export async function toolVersions(): Promise<string[]> {
+  return invoke<string[]>("tool_versions");
+}

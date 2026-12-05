@@ -2835,6 +2835,27 @@ fn keyring_backend() -> &'static str {
     }
 }
 
+/// Which ffmpeg and ffprobe this build is actually driving, as lines fit to
+/// show: `ffmpeg 9.1 (/opt/homebrew/bin/ffmpeg)`.
+///
+/// The app shells out to binaries it does not ship, so its behaviour is partly
+/// the host's and changes without a release. That is not hypothetical: clip
+/// cutting worked for five releases and then failed on most of a library the
+/// day this Mac moved to ffmpeg 9, with the code untouched. Nothing on screen
+/// could say which ffmpeg had just run, so the first useful fact cost a
+/// reproduction. A version on the failure panel makes a report self-contained
+/// and makes drift between boxes visible without anyone going looking.
+///
+/// Only the tools ntree itself spawns. nplay and nsmpl pass their own sets to
+/// the same shared function; aubio is not one of ours.
+#[tauri::command]
+fn tool_versions() -> Vec<String> {
+    tools::tool_versions(&["ffmpeg", "ffprobe"])
+        .iter()
+        .map(|t| t.line())
+        .collect()
+}
+
 fn keyring_entry() -> Result<Entry, String> {
     Entry::new(keyring_service(), KEYRING_USER).map_err(|e| e.to_string())
 }
@@ -3169,6 +3190,7 @@ pub fn run() {
             save_report,
             open_folder,
             keyring_backend,
+            tool_versions,
             get_identity,
             generate_identity,
             import_identity,
