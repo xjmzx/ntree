@@ -326,6 +326,73 @@ fn run_with_timeout(mut cmd: Command, timeout: Duration) -> RunOutcome {
     RunOutcome::Ok(ProcessOutput { status, stdout, stderr })
 }
 
+/// Generic ffmpeg trailers: true of every failure, so they name none of them.
+///
+/// ffmpeg ends a failed run with a short cascade of these — the error
+/// propagates out through the filter graph and the muxer, and each layer says
+/// so on its way past. The reason sits ABOVE them.
+const FFMPEG_TRAILERS: &[&str] = &[
+    "Conversion failed!",
+    "Error while filtering",
+    "Task finished with error",
+    "Terminating thread with error",
+    "Nothing was written into output file",
+    "Could not open encoder before EOF",
+    "Error sending frames to consumers",
+];
+
+/// Lines that name the stage that broke but not the reason. Worth showing when
+/// nothing better is in the log, and worth stepping over when something is:
+/// "Error while opening encoder - maybe incorrect parameters such as bit_rate,
+/// rate, width or height" is a guess at four things, printed directly below
+/// the codec's own statement of which one it actually was.
+const FFMPEG_VAGUE: &[&str] = &[
+    "Error while opening encoder",
+    "Error initializing output stream",
+    "Error opening output file",
+];
+
+/// The one line of ffmpeg's stderr worth showing the user.
+///
+/// This used to take the LAST non-empty line, on the belief that ffmpeg puts
+/// the real reason there. It does not. A clip that failed because the encoder
+/// refused its block size reported `Conversion failed!` twenty times over —
+/// true of every failed run and therefore useless, while
+/// `invalid block size: 8`, which says exactly what happened and is
+/// diagnosable from the armchair, sat six lines above it.
+///
+/// So: walk from the bottom, skip the trailers and the stage-only lines, and
+/// take the first line that actually complains about something. Fall back to a
+/// stage-only line, then to the last non-empty line, when nothing matches — a
+/// line of ffmpeg is still better than none.
+fn ffmpeg_error_line(stderr: &[u8]) -> String {
+    let err = String::from_utf8_lossy(stderr);
+    let lines: Vec<&str> = err
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+
+    let is_trailer = |l: &str| FFMPEG_TRAILERS.iter().any(|t| l.contains(t));
+    let complains = |l: &str| {
+        let low = l.to_ascii_lowercase();
+        ["error", "invalid", "unable", "could not", "cannot", "no such", "failed"]
+            .iter()
+            .any(|w| low.contains(w))
+    };
+
+    let is_vague = |l: &str| FFMPEG_VAGUE.iter().any(|t| l.contains(t));
+
+    lines
+        .iter()
+        .rev()
+        .find(|l| complains(l) && !is_trailer(l) && !is_vague(l))
+        .or_else(|| lines.iter().rev().find(|l| complains(l) && !is_trailer(l)))
+        .or_else(|| lines.last())
+        .map(|l| l.to_string())
+        .unwrap_or_else(|| "no output".to_string())
+}
+
 enum FfprobeOutcome {
     Ok {
         codec: Option<String>,
@@ -1116,17 +1183,7 @@ fn normalize_one(
         }
         RunOutcome::Ok(o) => {
             let _ = fs::remove_file(&tmp);
-            // ffmpeg says why on stderr; the last line is almost always the
-            // actual complaint.
-            let err = String::from_utf8_lossy(&o.stderr);
-            let last = err
-                .lines()
-                .rev()
-                .find(|l| !l.trim().is_empty())
-                .unwrap_or("ffmpeg failed")
-                .trim()
-                .to_string();
-            fail(format!("ffmpeg: {last}"))
+            fail(format!("ffmpeg: {}", ffmpeg_error_line(&o.stderr)))
         }
         RunOutcome::TimedOut => {
             let _ = fs::remove_file(&tmp);
@@ -1653,6 +1710,27 @@ fn cut_clip(
     let mut cmd = tool_cmd("ffmpeg");
     cmd.args([
         "-nostdin",
+        // -noaccurate_seek: land on the source's own frame boundary rather
+        // than trimming the first decoded frame to hit the offset exactly.
+        //
+        // Accurate seek (ffmpeg's default) hands the encoder a first frame
+        // holding only the remainder of the block the offset fell inside, and
+        // ffmpeg takes that frame's length as the FLAC encoder's block size.
+        // The FLAC spec's minimum block size is 16 samples (RFC 9639), so when
+        // the remainder is smaller the encoder refuses to open at all:
+        // `invalid block size: 8`, and the whole clip is lost.
+        //
+        // It is pure arithmetic on the offset, which is why it looks random.
+        // At 30s into a 44.1kHz source with the usual 4096-sample blocks:
+        // 30 * 44100 = 1_323_000, and 1_323_000 - 322 * 4096 = 4_088, leaving
+        // exactly 8 samples. That one combination is most of a library — 991
+        // of 1,299 files in the library this was found on.
+        //
+        // The cost is that the clip starts up to one block early: 93ms at
+        // 44.1kHz/4096. For a ten-second discovery clip that is nothing, and
+        // the alternative (`-af asetnsamples`) pads the end with silence and
+        // costs a filter pass.
+        "-noaccurate_seek",
         "-ss", &start_offset_secs.to_string(),
         "-t", &duration_secs.to_string(),
         "-i",
@@ -1677,16 +1755,8 @@ fn cut_clip(
                 (SampleOutcome::Created, None)
             } else {
                 let _ = fs::remove_file(dest);
-                // ffmpeg puts the real reason on the last line of stderr.
-                let err = String::from_utf8_lossy(&out.stderr);
-                let last = err
-                    .lines()
-                    .rev()
-                    .find(|l| !l.trim().is_empty())
-                    .unwrap_or("no output")
-                    .trim()
-                    .to_string();
-                (SampleOutcome::Failed, Some(format!("ffmpeg: {last}")))
+                let why = ffmpeg_error_line(&out.stderr);
+                (SampleOutcome::Failed, Some(format!("ffmpeg: {why}")))
             }
         }
         RunOutcome::TimedOut => {
@@ -1779,15 +1849,8 @@ fn compress_one(item: &SampleItem) -> (SampleOutcome, Option<String>) {
                 (SampleOutcome::Created, None)
             } else {
                 let _ = fs::remove_file(dest);
-                let err = String::from_utf8_lossy(&out.stderr);
-                let last = err
-                    .lines()
-                    .rev()
-                    .find(|l| !l.trim().is_empty())
-                    .unwrap_or("no output")
-                    .trim()
-                    .to_string();
-                (SampleOutcome::Failed, Some(format!("ffmpeg: {last}")))
+                let why = ffmpeg_error_line(&out.stderr);
+                (SampleOutcome::Failed, Some(format!("ffmpeg: {why}")))
             }
         }
         RunOutcome::TimedOut => {
@@ -3338,5 +3401,76 @@ mod compressed_orphans_real {
         for p in out.iter().take(3) {
             println!("  {p}");
         }
+    }
+}
+
+#[cfg(test)]
+mod ffmpeg_error_line_tests {
+    use super::*;
+
+    /// Real stderr from the failure this helper was written for: a clip cut at
+    /// 30s from a 44.1kHz/4096 FLAC, where the trimmed first block left the
+    /// encoder 8 samples and it refused to open.
+    const BLOCK_SIZE_FAILURE: &str = "\
+Input #0, flac, from 'track.flac':
+  Duration: 00:07:00.00, start: 0.000000, bitrate: 672 kb/s
+Stream mapping:
+  Stream #0:0 -> #0:0 (flac (native) -> flac (native))
+[flac @ 0x7a28815500] invalid block size: 8
+[aost#0:0/flac @ 0x7a2884c000] Error while opening encoder - maybe incorrect parameters such as bit_rate, rate, width or height.
+[af#0:0 @ 0x7a28850000] Error sending frames to consumers: Invalid argument
+[af#0:0 @ 0x7a28850000] Task finished with error: Invalid argument
+[af#0:0 @ 0x7a28850000] Terminating thread with error: Invalid argument
+[aost#0:0/flac @ 0x7a2884c000] Could not open encoder before EOF
+[out#0/flac @ 0x7a28818300] Nothing was written into output file, because at least one of its streams received no packets.
+size=       0KiB time=N/A bitrate=N/A speed=N/A elapsed=0:00:00.00
+Conversion failed!
+";
+
+    #[test]
+    fn names_the_reason_not_the_trailer() {
+        let line = ffmpeg_error_line(BLOCK_SIZE_FAILURE.as_bytes());
+        assert!(line.contains("invalid block size: 8"), "{line}");
+        assert!(!line.contains("Conversion failed"), "{line}");
+    }
+
+    #[test]
+    fn takes_the_lowest_real_complaint() {
+        // Two genuine errors: the later one is the one the user is closest to.
+        let err = "[in#0] Error opening input: No such file or directory\n\
+                   Error opening input file missing.flac.\n\
+                   Conversion failed!\n";
+        assert_eq!(
+            ffmpeg_error_line(err.as_bytes()),
+            "Error opening input file missing.flac."
+        );
+    }
+
+    #[test]
+    fn a_stage_only_line_beats_the_trailer() {
+        // The codec said nothing; "which stage" is then all there is to say.
+        let err = "[aost#0:0/flac] Error while opening encoder - maybe incorrect \
+                   parameters such as bit_rate, rate, width or height.\n\
+                   Conversion failed!\n";
+        assert!(
+            ffmpeg_error_line(err.as_bytes()).contains("Error while opening encoder"),
+            "{}",
+            ffmpeg_error_line(err.as_bytes())
+        );
+    }
+
+    #[test]
+    fn falls_back_to_the_last_line_when_nothing_complains() {
+        // Better a line of ffmpeg than none: the trailer still beats silence.
+        assert_eq!(
+            ffmpeg_error_line(b"some chatter\nConversion failed!\n"),
+            "Conversion failed!"
+        );
+    }
+
+    #[test]
+    fn says_so_when_there_is_nothing_at_all() {
+        assert_eq!(ffmpeg_error_line(b""), "no output");
+        assert_eq!(ffmpeg_error_line(b"   \n\n  \n"), "no output");
     }
 }
