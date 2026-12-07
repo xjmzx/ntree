@@ -414,10 +414,14 @@ enum FfprobeOutcome {
 /// reports Failed) while letting a resolved absolute path win whenever there is
 /// one. The batch entry points call `require_tools` first, so in practice a
 /// missing tool is reported before any of this runs.
+///
+/// Both arms go through `tools::quiet_command`, not `Command::new`: on Windows
+/// a bare spawn gives every ffprobe/ffmpeg run its own console window, which
+/// takes focus once per file for the whole scan.
 fn tool_cmd(name: &str) -> Command {
     match tools::resolve(name) {
-        Some(path) => Command::new(path),
-        None => Command::new(name),
+        Some(path) => tools::quiet_command(path),
+        None => tools::quiet_command(name),
     }
 }
 
