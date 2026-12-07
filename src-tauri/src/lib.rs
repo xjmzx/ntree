@@ -1422,7 +1422,7 @@ fn run_privileged(script: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn run_privileged(script: &str) -> Result<(), String> {
     let output = Command::new("pkexec")
         .arg("sh")
@@ -1445,6 +1445,21 @@ fn run_privileged(script: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Windows has no uid/gid/mode to copy and no pkexec to elevate with; the
+/// NTFS equivalent is an ACL, which is a design decision not yet taken (see
+/// CHANGELOG, "Windows builds"). The plain mirror works there unchanged.
+#[cfg(not(unix))]
+fn mirror_tree_privileged(
+    _dest: String,
+    _source_root: String,
+    _rels: Vec<String>,
+) -> Result<MirrorResult, String> {
+    Err("Mirroring with elevated permissions is not supported on Windows yet — \
+         use the plain mirror into a folder you own."
+        .to_string())
+}
+
+#[cfg(unix)]
 fn mirror_tree_privileged(
     dest: String,
     source_root: String,
@@ -1506,6 +1521,7 @@ fn mirror_tree_privileged(
 
 /// Single-quote-wrap a string for embedding in an `sh -c` script. Embedded
 /// single quotes become `'\''` (close, escaped quote, reopen).
+#[cfg_attr(not(unix), allow(dead_code))]
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
