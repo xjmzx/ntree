@@ -17,6 +17,39 @@ ndisc's `published.json` manifest, and `~/.config/ndisc-suite/roots.json`).
 > The **0.2.7** entry covers a six-week, 37-commit stretch that was tagged only
 > at the end of it.
 
+## 0.4.9 — 2026-12-08
+
+### Added — Windows builds
+
+- The release now carries a **Windows x86_64 NSIS installer** alongside the
+  Linux `.deb` and the macOS `.dmg` — the same job ndisc, nping and nplay run.
+  This settles the "Windows builds — under consideration" note under 0.3.x.
+- ntree compiles on Windows: `mirror_tree_privileged` is `#[cfg(unix)]`, and on
+  Windows it returns an error pointing at the plain mirror into a folder you
+  own. Copying ownership as an NTFS ACL is still an open design decision, not
+  taken here. Linux and macOS are unchanged.
+- No console window per ffprobe/ffmpeg run on Windows: `tool_cmd` (scan,
+  measure, sample) now goes through `tools::quiet_command`, so a library scan no
+  longer opens one window per track.
+- ffmpeg and ffprobe are found on `PATH` only there (`winget install ffmpeg`).
+  Scan, sample, publish and the plain mirror were checked on Windows 11.
+
+### Fixed — clip cutting at some offsets
+
+- Cutting a clip failed with "Conversion failed!" whenever ffmpeg's accurate
+  seek left a first block under FLAC's 16-sample minimum — e.g. 30s into a
+  44.1kHz file with 4096-sample blocks, one of the commonest encodings. Clips
+  now start on the source's own frame boundary (`-noaccurate_seek`), up to one
+  block (~93ms) early.
+- ffmpeg failures report the line that actually names the problem, not the
+  generic trailer at the bottom of stderr.
+
+### Added — which ffmpeg ran
+
+- The sampling failure panel names the ffmpeg in use, with version and path
+  (e.g. `ffmpeg 9.1 (/opt/homebrew/bin/ffmpeg)`), read once at startup.
+  `tools.rs` stays byte-identical across ntree, nplay and nsmpl.
+
 ## 0.4.8 — 2026-11-24
 
 ### Added — update check on the version chip
