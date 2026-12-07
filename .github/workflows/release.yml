@@ -2,7 +2,8 @@ name: Release
 
 # Fires on any pushed tag starting with `v` (e.g. v0.1.0, v0.2.0-beta) and
 # can also be kicked off manually via the Actions tab. Publishes a GitHub
-# Release with a .deb for Linux x86_64 and a .dmg for macOS arm64.
+# Release with a .deb for Linux x86_64, a .dmg for macOS arm64 and an NSIS
+# installer for Windows x86_64.
 #
 # The jobs cannot share a runner — each build needs its own platform's
 # WebView — so the Linux job creates the release and owns its notes, and
@@ -172,3 +173,70 @@ jobs:
           prerelease: ${{ contains(steps.tag.outputs.tag, '-') }}
           files: |
             src-tauri/target/release/bundle/dmg/*.dmg
+
+  build-windows-x86_64:
+    name: Build Windows x86_64
+    # Runs after the Linux job so the release (and its notes) already exist;
+    # this job only appends the Windows installer to it. Same shape as the
+    # Windows job in nplay, nping and ndisc.
+    needs: build-linux-x86_64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install npm deps
+        run: npm ci
+
+      # Windows runners ship the MSVC build tools and WebView2 runtime, so
+      # there's no apt-get equivalent needed here. The NSIS toolset itself is
+      # downloaded automatically by the Tauri bundler on first run.
+      # `--bundles nsis` matters: tauri.conf.json says `"targets": "all"`,
+      # which would also try WiX/MSI.
+      #
+      # At runtime on Windows: the sudo mirror reports that it is not
+      # supported (NTFS ownership is an ACL, not uid/gid/mode); the plain
+      # mirror, scan, sample and publish all work. ffmpeg / ffprobe are found
+      # on PATH only (`winget install ffmpeg`), and every spawn goes through
+      # `tools::quiet_command` so none opens a console window.
+      - name: Build Tauri bundle (NSIS installer)
+        run: npm run tauri build -- --bundles nsis
+
+      # Reuse the Linux job's tag logic. `shell: bash` is required because the
+      # default shell on windows runners is PowerShell, which can't parse the
+      # `${GITHUB_REF#refs/tags/}` bash expansion below.
+      - name: Determine tag
+        id: tag
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "tag=${{ github.event.inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Appends the .exe to the release the Linux job already published. No
+      # `name`/`generate_release_notes` here — the Linux job owns those; this
+      # step only adds its asset so the jobs don't clobber each other.
+      - name: Upload Windows installer to release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          prerelease: ${{ contains(steps.tag.outputs.tag, '-') }}
+          files: |
+            src-tauri/target/release/bundle/nsis/*-setup.exe
