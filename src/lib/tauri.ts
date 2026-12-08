@@ -176,12 +176,36 @@ export async function createMirrorTree(
   });
 }
 
-export async function loadReport(): Promise<ScanReport | null> {
-  return invoke<ScanReport | null>("load_report");
+/** `source`: an extra library source's name (roots.json). Omit for the main
+ *  library, whose scan stays in last_scan.json. */
+export async function loadReport(source?: string | null): Promise<ScanReport | null> {
+  return invoke<ScanReport | null>("load_report", { source: source ?? null });
 }
 
-export async function saveReport(report: ScanReport): Promise<void> {
-  return invoke("save_report", { report });
+export async function saveReport(report: ScanReport, source?: string | null): Promise<void> {
+  return invoke("save_report", { report, source: source ?? null });
+}
+
+/** A library folder from the suite's roots.json, with the clip tree that
+ *  mirrors it. */
+export interface LibrarySource {
+  name: string;
+  path: string;
+  clips: string | null;
+  compress: string | null;
+  /** ndisc files releases found here into this collection. */
+  collection: string | null;
+  exists: boolean;
+}
+
+export async function librarySources(): Promise<LibrarySource[]> {
+  return invoke<LibrarySource[]>("library_sources");
+}
+
+/** Why a clip of this source track must not be published (ndisc locked it),
+ *  or null. Checked before uploading, and again by the publish command. */
+export async function publishBlock(sourcePath: string): Promise<string | null> {
+  return invoke<string | null>("publish_block", { sourcePath });
 }
 
 export async function openFolder(path: string): Promise<void> {
@@ -437,6 +461,8 @@ export async function publishFileMetadata(
     description?: string;
     tTag: "sample" | "full";
     relays: string[];
+    /** The source track; the command refuses if ndisc has locked it. */
+    sourcePath?: string;
   },
 ): Promise<FilePublishResult> {
   return invoke<FilePublishResult>("publish_file_metadata", {
@@ -448,6 +474,7 @@ export async function publishFileMetadata(
     description: p.description ?? "",
     tTag: p.tTag,
     relays: p.relays,
+    sourcePath: p.sourcePath ?? null,
   });
 }
 
@@ -540,8 +567,8 @@ export interface LibraryDrift {
 }
 
 /** null when there is no report — that is nothing to compare against, not drift. */
-export async function libraryDrift(): Promise<LibraryDrift | null> {
-  return invoke<LibraryDrift | null>("library_drift");
+export async function libraryDrift(source?: string | null): Promise<LibraryDrift | null> {
+  return invoke<LibraryDrift | null>("library_drift", { source: source ?? null });
 }
 
 /// Clip files whose SOURCE no longer exists — FILE-grain orphans.

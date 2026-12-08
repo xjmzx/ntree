@@ -1,4 +1,5 @@
 import { VERDICT_META, verdictRollup, fmtPct, lossyGroupText } from "./lib/verdicts";
+import { cn } from "./lib/cn";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
@@ -125,6 +126,12 @@ export default function App() {
     setCompressDest,
     relays,
     libRoot,
+    extraSources,
+    activeSource,
+    setSourceName,
+    reportSource,
+    sourcesReady,
+    sourceExists,
   } = useLibrary();
   // Every directory under the library root that actually holds a scanned file,
   // as a relpath. The clip tree mirrors the source tree exactly, so a clip leaf
@@ -198,10 +205,10 @@ export default function App() {
   const [driftPathsOpen, setDriftPathsOpen] = useState(false);
   useEffect(() => {
     setDriftDismissed(false);
-    libraryDrift()
+    libraryDrift(reportSource)
       .then(setDrift)
       .catch(() => setDrift(null));
-  }, [report]);
+  }, [report, reportSource]);
   const samplingActive = useRef(false);
   const sampleCancelledRef = useRef(false);
   const sampleUnlisten = useRef<(() => void) | null>(null);
@@ -558,9 +565,15 @@ export default function App() {
     };
   }, [identity?.pk]);
 
-  // Hydrate the last saved report on mount.
+  // Hydrate the saved report of the library in use: on mount, and again on
+  // every switch of library source (each has its own saved scan). Waits for
+  // roots.json, which decides which library that is.
   useEffect(() => {
-    loadReport()
+    if (!sourcesReady) return;
+    setReport(null);
+    // A track picked in one library is not in the other.
+    setSelectedRow(null);
+    loadReport(reportSource)
       .then((r) => {
         if (r) {
           setReport(r);
@@ -573,7 +586,7 @@ export default function App() {
         }
       })
       .catch((e) => setStatus({ text: `load failed: ${e}`, tone: "alert" }));
-  }, []);
+  }, [sourcesReady, reportSource]);
 
   // Single sample dispatch — used by both SamplerPanel's batch button and
   // LibraryTree's per-scope Scissors. Guards on dest + non-empty subset +
@@ -867,6 +880,7 @@ export default function App() {
     dest: workspaceDest,
     compressDest,
     sourceRels,
+    sourceExists,
     onStatus: setStatus,
     onMirrorState: setMirrorState,
   });
@@ -1066,11 +1080,44 @@ export default function App() {
               <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-[0.15em] text-muted font-semibold mb-2">
                 <ArrowRightLeft size={13} className="text-accent" />
                 Source
+                {/* Library sources from the suite's roots.json. Each has its
+                    own clip folder and saved scan; switching swaps all three. */}
+                {extraSources.length > 0 && (
+                  <span className="ml-auto flex items-center gap-1 normal-case tracking-normal font-normal">
+                    {[null, ...extraSources].map((s) => {
+                      const on = s ? activeSource?.name === s.name : !activeSource;
+                      return (
+                        <button
+                          key={s?.name ?? ""}
+                          type="button"
+                          disabled={scanState.active || !!sampling}
+                          onClick={() => setSourceName(s?.name ?? "")}
+                          title={
+                            s
+                              ? `${s.path}` +
+                                (s.clips ? ` → clips in ${s.clips}` : " — no clip folder in roots.json") +
+                                (s.exists ? "" : " · not found (a drive not mounted?)")
+                              : `${root} — the main library`
+                          }
+                          className={cn(
+                            "px-1.5 py-0.5 rounded text-[10px] transition-colors disabled:opacity-50",
+                            on ? "bg-accent text-bg" : "bg-surface text-muted hover:text-fg",
+                            s && !s.exists && "text-warn",
+                          )}
+                        >
+                          {s ? s.name : "library"}
+                        </button>
+                      );
+                    })}
+                  </span>
+                )}
               </div>
               <ScannerControls
                 bare
                 root={root}
                 setRoot={setRoot}
+                source={reportSource}
+                rootLocked={!!activeSource}
                 onReport={(r) => {
                   setReport(r);
                   setRoot(r.root);
@@ -1083,6 +1130,18 @@ export default function App() {
             <div className="lg:border-l lg:border-surface/50 lg:pl-4">
               <div className="text-[10px] uppercase tracking-[0.15em] text-muted font-semibold mb-2">
                 Destination
+                {activeSource && (
+                  <span
+                    className={cn(
+                      "ml-2 normal-case tracking-normal font-normal",
+                      activeSource.clips ? "text-muted" : "text-warn",
+                    )}
+                  >
+                    {activeSource.clips
+                      ? "set in roots.json"
+                      : `no clip folder for ${activeSource.name} in roots.json`}
+                  </span>
+                )}
               </div>
               <SamplerPanel
                 bare

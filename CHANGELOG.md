@@ -17,6 +17,33 @@ ndisc's `published.json` manifest, and `~/.config/ndisc-suite/roots.json`).
 > The **0.2.7** entry covers a six-week, 37-commit stretch that was tagged only
 > at the end of it.
 
+## Unreleased
+
+### Added — more than one library folder
+
+- **A switch between library sources**, beside *Source*. The main library is
+  the scanner folder ntree always had. Each `type: "source"` folder in the
+  suite's `~/.config/ndisc-suite/roots.json` (such as `music_mixes`) is
+  offered too, with the clip folder that mirrors it (`type: "output"`,
+  `mirrorOf` its name). Switching swaps the source folder, the clip folder and
+  the saved scan together; a roots.json folder isn't edited in ntree.
+- **Each source keeps its own saved scan.** The main library stays in
+  `last_scan.json`; another source gets `last_scan.<name>.json`. Scanning the
+  mixes no longer replaces the music scan.
+- **Clips of a locked release can't be published.** ndisc's `catalogue.json`
+  (version 2) marks releases in a locked collection, and ntree refuses before
+  uploading and again where the event is signed. A folder ndisc hasn't
+  catalogued yet, under a root that ndisc files into a collection, is held
+  back the same way, and so is everything under such a root when the
+  catalogue is from an older ndisc. The Publish panel says why.
+
+### Fixed
+
+- **Orphan checks never pair one library with another's clips.** A listing
+  that arrives after a switch is dropped, a scan for another folder isn't
+  shown, and nothing is reported as an orphan when the source folder isn't
+  there (an unmounted drive).
+
 ## 0.4.9 — 2026-12-08
 
 ### Added — Windows builds

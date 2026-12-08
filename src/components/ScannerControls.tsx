@@ -31,6 +31,11 @@ type State =
 interface ScannerControlsProps {
   root: string;
   setRoot: (s: string) => void;
+  /** The extra library source being scanned (its own saved scan), or null for
+   *  the main library. */
+  source?: string | null;
+  /** The folder comes from roots.json: no folder picker. */
+  rootLocked?: boolean;
   onReport: (r: ScanReport) => void;
   onStatus: (s: { text: string; tone: "muted" | "warn" | "ok" | "alert" }) => void;
   /**
@@ -67,7 +72,7 @@ function formatEta(seconds: number): string {
   return `${h}h ${m % 60} min`;
 }
 
-export function ScannerControls({ root, setRoot, onReport, onStatus, onScanState, report, bare = false }: ScannerControlsProps) {
+export function ScannerControls({ root, setRoot, source = null, rootLocked = false, onReport, onStatus, onScanState, report, bare = false }: ScannerControlsProps) {
   const [expanded, setExpanded] = usePersistedBool(EXPANDED_KEY, true);
   const open = bare || expanded;
   const [state, setState] = useState<State>({ kind: "idle" });
@@ -136,7 +141,7 @@ export function ScannerControls({ root, setRoot, onReport, onStatus, onScanState
       unlistenRef.current = unlisten;
       const report = await scanLibrary(root.trim());
       onReport(report);
-      await saveReport(report);
+      await saveReport(report, source);
       if (cancelledRef.current) {
         onStatus({
           text: `scan cancelled · ${report.rows.length.toLocaleString()} files scanned`,
@@ -210,7 +215,8 @@ export function ScannerControls({ root, setRoot, onReport, onStatus, onScanState
           onKeyDown={(e) => e.key === "Enter" && requestScan()}
           placeholder="/path/to/music"
           disabled={busy}
-          title={root}
+          readOnly={rootLocked}
+          title={rootLocked ? `${root} — set in roots.json` : root}
           className="flex-1 min-w-0 px-2.5 py-1 rounded-md bg-surface text-fg
                      placeholder:text-muted outline-none border border-transparent
                      focus:border-accent/50 disabled:opacity-50"
@@ -218,7 +224,7 @@ export function ScannerControls({ root, setRoot, onReport, onStatus, onScanState
         />
         <button
           onClick={browse}
-          disabled={busy}
+          disabled={busy || rootLocked}
           className="px-2.5 py-1 rounded-md bg-surface hover:bg-surfaceHover
                      text-fg disabled:opacity-50 disabled:cursor-not-allowed
                      flex items-center justify-center"

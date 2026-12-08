@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { uniqueDirRels } from "./paths";
 import {
   createMirrorTree,
@@ -35,6 +35,9 @@ interface UseMirrorArgs {
   compressDest: string;
   /** Source releases ("artist/release"); clip folders not in here are orphans. */
   sourceRels: Set<string>;
+  /** The source folder is there. When it isn't (an unmounted drive) every clip
+   *  would read as an orphan, so no orphan is reported at all. */
+  sourceExists: boolean;
   onStatus: (s: Status) => void;
   /** Lifts mirror state to the shared OperationOutput strip. */
   onMirrorState?: (s: MirrorState) => void;
@@ -53,6 +56,7 @@ export function useMirror({
   dest,
   compressDest,
   sourceRels,
+  sourceExists,
   onStatus,
   onMirrorState,
 }: UseMirrorArgs) {
@@ -84,27 +88,32 @@ export function useMirror({
     else onMirrorState({ kind: state.kind });
   }, [state, onMirrorState]);
 
+  // Each refresh gets a number; an answer that comes back after a newer
+  // refresh started is dropped. Switching library source swaps the source and
+  // its clip tree together, and a late listing of the OLD tree checked against
+  // the NEW source would offer every one of its clips as an orphan.
+  const generation = useRef(0);
+
   async function refreshFolders() {
-    if (!dest.trim()) {
-      setFolders([]);
-      setOrphanFiles([]);
-      setOrphanComp([]);
-      return;
-    }
+    const gen = ++generation.current;
+    const current = () => gen === generation.current;
+    setFolders([]);
+    setOrphanFiles([]);
+    setOrphanComp([]);
+    if (!dest.trim() || !sourceExists) return;
     orphanClips(dest, libRoot, SAMPLE_SECS)
-      .then(setOrphanFiles)
-      .catch(() => setOrphanFiles([]));
+      .then((v) => current() && setOrphanFiles(v))
+      .catch(() => current() && setOrphanFiles([]));
     if (compressDest.trim()) {
       orphanCompressed(compressDest, dest)
-        .then(setOrphanComp)
-        .catch(() => setOrphanComp([]));
-    } else {
-      setOrphanComp([]);
+        .then((v) => current() && setOrphanComp(v))
+        .catch(() => current() && setOrphanComp([]));
     }
     try {
-      setFolders(await listDestFolders(dest));
+      const listed = await listDestFolders(dest);
+      if (current()) setFolders(listed);
     } catch (e) {
-      onStatus({ text: `list folders failed: ${e}`, tone: "alert" });
+      if (current()) onStatus({ text: `list folders failed: ${e}`, tone: "alert" });
     }
   }
 
@@ -113,7 +122,7 @@ export function useMirror({
   useEffect(() => {
     refreshFolders();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dest, compressDest]);
+  }, [dest, compressDest, libRoot, sourceExists]);
 
   // Orphans = clip folders with no matching source directory (renamed/removed
   // sources, stale leftovers). The Library tree shows in-source releases;
@@ -130,10 +139,10 @@ export function useMirror({
   // Say nothing instead.
   const orphans = useMemo(
     () =>
-      sourceRels.size === 0
+      sourceRels.size === 0 || !sourceExists
         ? []
         : folders.filter((f) => !sourceRels.has(f.rel)),
-    [folders, sourceRels],
+    [folders, sourceRels, sourceExists],
   );
 
   async function createMirror() {

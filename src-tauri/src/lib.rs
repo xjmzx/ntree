@@ -11,7 +11,7 @@
 // before spawning — see tools.rs for why PATH alone is not enough.
 mod tools;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -2736,8 +2736,8 @@ struct LibraryDrift {
 }
 
 #[tauri::command]
-async fn library_drift(app: AppHandle) -> Result<Option<LibraryDrift>, String> {
-    let report = load_report(app)?;
+async fn library_drift(app: AppHandle, source: Option<String>) -> Result<Option<LibraryDrift>, String> {
+    let report = read_report(&app, source.as_deref())?;
     // No report is not drift — it is simply nothing to compare against.
     let Some(report) = report else {
         return Ok(None);
@@ -2780,13 +2780,29 @@ async fn library_drift(app: AppHandle) -> Result<Option<LibraryDrift>, String> {
     .map_err(|e| e.to_string())?
 }
 
-fn report_path(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(data_dir(app)?.join(REPORT_FILENAME))
+/// The saved scan for one library source. The main library keeps the original
+/// `last_scan.json` (existing installs depend on it); an extra source from the
+/// suite's roots.json gets its own `last_scan.<name>.json`, so scanning one
+/// never replaces another.
+fn report_path(app: &AppHandle, source: Option<&str>) -> Result<PathBuf, String> {
+    Ok(data_dir(app)?.join(report_file_name(source)))
 }
 
-#[tauri::command]
-fn load_report(app: AppHandle) -> Result<Option<ScanReport>, String> {
-    let p = report_path(&app)?;
+fn report_file_name(source: Option<&str>) -> String {
+    match source.map(str::trim).filter(|s| !s.is_empty()) {
+        None => REPORT_FILENAME.to_string(),
+        Some(name) => {
+            let safe: String = name
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+                .collect();
+            format!("last_scan.{safe}.json")
+        }
+    }
+}
+
+fn read_report(app: &AppHandle, source: Option<&str>) -> Result<Option<ScanReport>, String> {
+    let p = report_path(app, source)?;
     if !p.exists() {
         return Ok(None);
     }
@@ -2796,9 +2812,191 @@ fn load_report(app: AppHandle) -> Result<Option<ScanReport>, String> {
     Ok(Some(report))
 }
 
+
+// ---------------------------------------------------------------------------
+// Library sources and publish locks (ndisc docs/library-roots-design-2026-12-08)
+//
+// The suite's roots.json names the library folders (`type: "source"`) and the
+// clip trees that mirror them (`type: "output"`, `mirrorOf`). ntree works on
+// one source at a time: the main library is the scanner folder it always had;
+// each extra source carries its own clips folder and its own saved scan, so
+// switching never mixes one library's clips or orphans with another's.
+//
+// Publishing a clip is refused when its source track sits in a release ndisc
+// has locked (catalogue.json `locked`), or — before ndisc has catalogued it —
+// under a source root that ndisc files into a collection.
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize, Default)]
+struct SuiteRootEntry {
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+    #[serde(default)]
+    paths: Vec<String>,
+    #[serde(rename = "mirrorOf", default)]
+    mirror_of: Option<String>,
+    #[serde(default)]
+    collection: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct SuiteRootsManifest {
+    #[serde(default)]
+    roots: BTreeMap<String, SuiteRootEntry>,
+}
+
+/// Config counterpart of `suite_shared_dir`; resolves as ndisc and nsmpl do.
+fn suite_config_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA").map(|b| PathBuf::from(b).join("ndisc-suite"))
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/ndisc-suite"))
+    }
+}
+
+/// Tolerant: missing or malformed is "no roots", never an error.
+fn load_suite_roots() -> SuiteRootsManifest {
+    suite_config_dir()
+        .and_then(|d| fs::read_to_string(d.join("roots.json")).ok())
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+/// One library folder ntree can scan.
+#[derive(Debug, Serialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LibrarySource {
+    pub name: String,
+    pub path: String,
+    /// The clip tree that mirrors it (`type: "output"`, `mirrorOf` this name).
+    pub clips: Option<String>,
+    /// The web-copy tree that mirrors those clips, if one is declared.
+    pub compress: Option<String>,
+    /// ndisc files releases found here into this collection.
+    pub collection: Option<String>,
+    pub exists: bool,
+}
+
+fn first_path(e: &SuiteRootEntry) -> Option<String> {
+    e.paths.iter().map(|p| p.trim()).find(|p| !p.is_empty()).map(str::to_owned)
+}
+
+/// Every `type: "source"` root with its mirrors. Pure apart from `exists`.
+fn library_sources_from(m: &SuiteRootsManifest) -> Vec<LibrarySource> {
+    let mirror_of = |name: &str| -> Option<(&String, &SuiteRootEntry)> {
+        m.roots.iter().find(|(_, e)| {
+            e.kind.as_deref() == Some("output") && e.mirror_of.as_deref() == Some(name)
+        })
+    };
+    m.roots
+        .iter()
+        .filter(|(_, e)| e.kind.as_deref() == Some("source"))
+        .filter_map(|(name, e)| {
+            let path = first_path(e)?;
+            let clips = mirror_of(name);
+            let compress = clips.and_then(|(cn, _)| mirror_of(cn)).and_then(|(_, ce)| first_path(ce));
+            Some(LibrarySource {
+                name: name.clone(),
+                exists: Path::new(&path).is_dir(),
+                path,
+                clips: clips.and_then(|(_, ce)| first_path(ce)),
+                compress,
+                collection: e.collection.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(str::to_owned),
+            })
+        })
+        .collect()
+}
+
 #[tauri::command]
-fn save_report(report: ScanReport, app: AppHandle) -> Result<(), String> {
-    let p = report_path(&app)?;
+fn library_sources() -> Vec<LibrarySource> {
+    library_sources_from(&load_suite_roots())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogueEntry {
+    #[serde(default)]
+    artist: String,
+    #[serde(default)]
+    title: String,
+    dir: String,
+    #[serde(default)]
+    locked: bool,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct CatalogueFile {
+    /// 2 and up carry `locked`; a version-1 file says nothing about locks.
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    releases: Vec<CatalogueEntry>,
+}
+
+fn load_catalogue() -> CatalogueFile {
+    suite_shared_dir()
+        .and_then(|d| fs::read_to_string(d.join("catalogue.json")).ok())
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+/// Why a clip of `source_path` must not be published, or None. Pure.
+fn publish_block_from(
+    source_path: &str,
+    catalogue: &CatalogueFile,
+    sources: &[LibrarySource],
+) -> Option<String> {
+    // An older catalogue has no lock flags, so its silence is not "unlocked":
+    // read it as no catalogue and let the root rule below decide.
+    let entries: &[CatalogueEntry] = if catalogue.version >= 2 { &catalogue.releases } else { &[] };
+    let by_dir: HashMap<&str, &CatalogueEntry> = entries
+        .iter()
+        .map(|r| (r.dir.trim_end_matches('/'), r))
+        .collect();
+    // Climb from the file's folder: a multi-disc release keeps tracks in
+    // <release>/CD1, so the release folder is not always the parent.
+    let mut dir = Path::new(source_path).parent();
+    while let Some(d) = dir {
+        let key = d.to_string_lossy();
+        if let Some(r) = by_dir.get(key.trim_end_matches('/')) {
+            return r.locked.then(|| {
+                format!("{} — {} is in a locked collection in ndisc", r.artist, r.title)
+            });
+        }
+        dir = d.parent();
+    }
+    // Not catalogued yet. A folder ndisc files into a collection is held back
+    // until ndisc has seen it: that collection is created locked.
+    sources
+        .iter()
+        .filter(|s| s.collection.is_some())
+        .find(|s| Path::new(source_path).starts_with(Path::new(&s.path)))
+        .map(|s| {
+            format!(
+                "it is under {} ({}), which ndisc files into {}; rescan in ndisc first",
+                s.name,
+                s.path,
+                s.collection.as_deref().unwrap_or("a collection")
+            )
+        })
+}
+
+#[tauri::command]
+fn publish_block(source_path: String) -> Option<String> {
+    publish_block_from(&source_path, &load_catalogue(), &library_sources())
+}
+
+#[tauri::command]
+fn load_report(app: AppHandle, source: Option<String>) -> Result<Option<ScanReport>, String> {
+    read_report(&app, source.as_deref())
+}
+
+#[tauri::command]
+fn save_report(report: ScanReport, app: AppHandle, source: Option<String>) -> Result<(), String> {
+    let p = report_path(&app, source.as_deref())?;
     let text = serde_json::to_string(&report).map_err(|e| e.to_string())?;
     fs::write(&p, text).map_err(|e| format!("write {}: {e}", p.display()))
 }
@@ -3043,7 +3241,15 @@ async fn publish_file_metadata(
     description: String,
     t_tag: String,
     relays: Vec<String>,
+    source_path: Option<String>,
 ) -> Result<PublishResult, String> {
+    // The same check the UI makes before uploading, made again here where the
+    // event is signed: the UI is not where a safety property lives.
+    if let Some(p) = source_path.as_deref() {
+        if let Some(reason) = publish_block(p.to_string()) {
+            return Err(format!("not published: {reason}"));
+        }
+    }
     let nsec = load_nsec()?.ok_or_else(|| "no Nostr identity in keychain".to_string())?;
     let keys = keys_from_nsec(&nsec)?;
 
@@ -3208,6 +3414,8 @@ pub fn run() {
             load_report,
             library_drift,
             save_report,
+            library_sources,
+            publish_block,
             open_folder,
             keyring_backend,
             tool_versions,
@@ -3514,5 +3722,82 @@ Conversion failed!
     fn says_so_when_there_is_nothing_at_all() {
         assert_eq!(ffmpeg_error_line(b""), "no output");
         assert_eq!(ffmpeg_error_line(b"   \n\n  \n"), "no output");
+    }
+}
+
+#[cfg(test)]
+mod library_source_tests {
+    use super::*;
+
+    const ROOTS: &str = r#"{"version":1,"roots":{
+        "music":       {"type":"source","paths":["/data/music"]},
+        "music_clips": {"type":"output","paths":["/data/music_clips"],"mirrorOf":"music"},
+        "music_mixes": {"type":"source","paths":["/data/music_mixes"],"collection":"Mixes","category":"mix"},
+        "music_mixes_clips": {"type":"output","paths":["/data/music_mixes_clips"],"mirrorOf":"music_mixes"}
+    }}"#;
+
+    fn sources() -> Vec<LibrarySource> {
+        library_sources_from(&serde_json::from_str(ROOTS).unwrap())
+    }
+
+    #[test]
+    fn sources_pair_with_their_clip_trees() {
+        let s = sources();
+        let names: Vec<&str> = s.iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(names, vec!["music", "music_mixes"]);
+        assert_eq!(s[0].clips.as_deref(), Some("/data/music_clips"));
+        assert_eq!(s[1].clips.as_deref(), Some("/data/music_mixes_clips"));
+        assert_eq!(s[1].collection.as_deref(), Some("Mixes"));
+        assert_eq!(s[0].compress, None);
+    }
+
+    #[test]
+    fn each_source_has_its_own_saved_scan() {
+        assert_eq!(report_file_name(None), "last_scan.json");
+        assert_eq!(report_file_name(Some("  ")), "last_scan.json");
+        assert_eq!(report_file_name(Some("music_mixes")), "last_scan.music_mixes.json");
+        assert_eq!(report_file_name(Some("../x y")), "last_scan.___x_y.json");
+    }
+
+    fn cat(json: &str) -> CatalogueFile {
+        let mut c: CatalogueFile = serde_json::from_str(json).unwrap();
+        if c.version == 0 {
+            c.version = 2;
+        }
+        c
+    }
+
+    #[test]
+    fn a_version_1_catalogue_is_not_read_as_unlocked() {
+        let old: CatalogueFile = serde_json::from_str(
+            r#"{"version":1,"releases":[{"dir":"/data/music_mixes/SDEM/AMKS_live"}]}"#,
+        )
+        .unwrap();
+        let s = sources();
+        assert!(publish_block_from("/data/music_mixes/SDEM/AMKS_live/a.mp3", &old, &s).is_some());
+    }
+
+    #[test]
+    fn locked_releases_block_and_unlocked_ones_do_not() {
+        let c = cat(r#"{"releases":[
+            {"artist":"FSOL","title":"FSOL 1994","dir":"/data/music_mixes/FSOL/1994","locked":true},
+            {"artist":"FSOL","title":"Lifeforms","dir":"/data/music/FSOL/Lifeforms"},
+            {"artist":"SDEM","title":"AMKS_mix","dir":"/data/music_mixes/SDEM/AMKS_live"}
+        ]}"#);
+        let s = sources();
+        assert!(publish_block_from("/data/music_mixes/FSOL/1994/a.flac", &c, &s).is_some());
+        assert!(publish_block_from("/data/music/FSOL/Lifeforms/CD1/a.flac", &c, &s).is_none());
+        // Catalogued and NOT locked (taken out of Mixes): publishable.
+        assert!(publish_block_from("/data/music_mixes/SDEM/AMKS_live/a.mp3", &c, &s).is_none());
+    }
+
+    #[test]
+    fn an_uncatalogued_folder_under_a_filing_root_is_held_back() {
+        let c = cat(r#"{"releases":[]}"#);
+        let s = sources();
+        assert!(publish_block_from("/data/music_mixes/New/Mix/a.mp3", &c, &s).is_some());
+        assert!(publish_block_from("/data/music/New/Album/a.flac", &c, &s).is_none());
+        // Component-wise: /data/music_mixes is not under /data/music.
+        assert!(publish_block_from("/data/music_mixes_x/a.mp3", &c, &s).is_none());
     }
 }

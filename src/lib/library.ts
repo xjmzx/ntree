@@ -1,6 +1,6 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { usePersistedString } from "./usePersistedString";
-import type { ScanReport } from "./tauri";
+import { librarySources, type LibrarySource, type ScanReport } from "./tauri";
 
 // ---------------------------------------------------------------------------
 // ntree's library "store" — the single home for the app's DB + config.
@@ -51,6 +51,10 @@ const DEFAULT_ROOT = "/data/music";
 const SCANNER_ROOT_KEY = "afqc-tauri.scanner.root";
 const WORKSPACE_DEST_KEY = "afqc-tauri.workspace.dest";
 const COMPRESS_DEST_KEY = "afqc-tauri.compress.dest";
+/** The library source in use: "" for the main library, else a roots.json name. */
+const SOURCE_KEY = "afqc-tauri.library.source";
+
+const normPath = (p: string) => p.trim().replace(/\/+$/, "");
 const PUBLISH_RELAY_KEY = "afqc-tauri.publish.relay";
 // relay.nfunc.xyz is the suite's one relay. It used to be the locked secondary
 // behind relay.fizx.uk (and nos.lol + primal before 0.4.1 — neither kept this
@@ -109,19 +113,76 @@ export interface Library {
    *  else the configured scanner root. */
   libRoot: string;
   defaultPublishRelay: string;
+  /** Extra library folders from the suite's roots.json (not the main one). */
+  extraSources: LibrarySource[];
+  /** The extra source in use, or null for the main library. */
+  activeSource: LibrarySource | null;
+  /** "" for the main library, else an extra source's name. */
+  setSourceName: (name: string) => void;
+  /** Its name for load/save of the saved scan; null = the main library. */
+  reportSource: string | null;
+  /** roots.json has been read: until then, which library is in use is unknown. */
+  sourcesReady: boolean;
+  /** The source folder is there. False (an unmounted drive): no orphan checks. */
+  sourceExists: boolean;
 }
 
 export function useLibrary(): Library {
-  const [report, setReport] = useState<ScanReport | null>(null);
-  const [root, setRoot] = usePersistedString(SCANNER_ROOT_KEY, DEFAULT_ROOT);
-  const [workspaceDest, setWorkspaceDest] = usePersistedString(
-    WORKSPACE_DEST_KEY,
-    "",
+  const [rawReport, setReport] = useState<ScanReport | null>(null);
+  const [mainRoot, setMainRoot] = usePersistedString(SCANNER_ROOT_KEY, DEFAULT_ROOT);
+  const [mainDest, setMainDest] = usePersistedString(WORKSPACE_DEST_KEY, "");
+  const [mainCompress, setMainCompress] = usePersistedString(COMPRESS_DEST_KEY, "");
+
+  // Library sources (ndisc docs/library-roots-design-2026-12-08). The main
+  // library is the scanner folder ntree always had, with its own clip and
+  // compress folders. An extra source from roots.json brings its own clip tree
+  // and its own saved scan, and switching swaps all of them at once, so a scan,
+  // a clip or an orphan check never pairs one library with another's tree.
+  const [sources, setSources] = useState<LibrarySource[]>([]);
+  const [sourcesReady, setSourcesReady] = useState(false);
+  const [sourceName, setSourceName] = usePersistedString(SOURCE_KEY, "");
+  // Re-read on every switch, so a drive mounted since launch reads as there.
+  useEffect(() => {
+    librarySources()
+      .then(setSources)
+      .catch(() => setSources([]))
+      .finally(() => setSourcesReady(true));
+  }, [sourceName]);
+  const extraSources = useMemo(
+    () => sources.filter((s) => normPath(s.path) !== normPath(mainRoot)),
+    [sources, mainRoot],
   );
-  const [compressDest, setCompressDest] = usePersistedString(
-    COMPRESS_DEST_KEY,
-    "",
-  );
+  const activeSource = sourceName
+    ? (extraSources.find((s) => s.name === sourceName) ?? null)
+    : null;
+
+  const root = activeSource ? activeSource.path : mainRoot;
+  const workspaceDest = activeSource ? (activeSource.clips ?? "") : mainDest;
+  const compressDest = activeSource ? (activeSource.compress ?? "") : mainCompress;
+  // An extra source's folders come from roots.json and are not edited here.
+  // A scan reports its root back through setRoot; for an extra source that is
+  // its own path, which must not overwrite the main library's.
+  const setRoot = (v: string) => {
+    if (activeSource) {
+      if (normPath(v) === normPath(activeSource.path)) return;
+      setSourceName("");
+    }
+    setMainRoot(v);
+  };
+  const setWorkspaceDest = (v: string) => {
+    if (!activeSource) setMainDest(v);
+  };
+  const setCompressDest = (v: string) => {
+    if (!activeSource) setMainCompress(v);
+  };
+  // A report belongs to the library it was scanned from. One for another
+  // root (mid-switch, before the right one has loaded) is not shown: pairing
+  // it with this library's clip tree is exactly how every clip reads as an
+  // orphan.
+  const report =
+    rawReport && normPath(rawReport.root) === normPath(root) ? rawReport : null;
+  const mainSource = sources.find((s) => normPath(s.path) === normPath(mainRoot));
+  const sourceExists = activeSource ? activeSource.exists : (mainSource?.exists ?? true);
   const [publishRelay] = usePersistedString(
     PUBLISH_RELAY_KEY,
     DEFAULT_PUBLISH_RELAY,
@@ -151,5 +212,11 @@ export function useLibrary(): Library {
     relays,
     libRoot,
     defaultPublishRelay: DEFAULT_PUBLISH_RELAY,
+    extraSources,
+    activeSource,
+    setSourceName,
+    reportSource: activeSource ? activeSource.name : null,
+    sourcesReady,
+    sourceExists,
   };
 }

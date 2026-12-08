@@ -3,6 +3,7 @@ import { Upload } from "lucide-react";
 import { Section } from "./Section";
 import { cn } from "../lib/cn";
 import {
+  publishBlock,
   publishFileMetadata,
   readAudioBytes,
   uploadToNip96,
@@ -55,6 +56,22 @@ export function PublishPanel({
   const [accepted, setAccepted] = useState<Set<string>>(new Set());
   const [rejected, setRejected] = useState<Set<string>>(new Set());
 
+  // ndisc keeps some releases local (a locked collection, such as mixes). A
+  // clip of one must not be published: not uploaded, not announced. Asked
+  // per selection, and again just before uploading.
+  const [blocked, setBlocked] = useState<string | null>(null);
+  useEffect(() => {
+    setBlocked(null);
+    if (!row) return;
+    let alive = true;
+    publishBlock(row.path)
+      .then((b) => alive && setBlocked(b))
+      .catch(() => alive && setBlocked(null));
+    return () => {
+      alive = false;
+    };
+  }, [row?.path]);
+
   // Reset the form + relay outcomes when the selection changes.
   useEffect(() => {
     setKind("sample");
@@ -68,7 +85,7 @@ export function PublishPanel({
 
   const busy = phase !== "idle";
   const canPublish =
-    !!row && !!identityNpub && !!title.trim() && (kind === "full" || hasClip);
+    !!row && !!identityNpub && !!title.trim() && (kind === "full" || hasClip) && !blocked;
 
   async function handlePublish() {
     if (!row) return;
@@ -80,6 +97,13 @@ export function PublishPanel({
       return;
     }
     const clipPath = sampleDestPath(row.path, libRoot, workspaceDest, SAMPLE_SECS);
+    // Before anything leaves the machine: the upload is public too.
+    const reason = await publishBlock(row.path).catch(() => null);
+    if (reason) {
+      setBlocked(reason);
+      setErr(`Not published: ${reason}.`);
+      return;
+    }
     try {
       setPhase("uploading");
       onStatus({ text: `uploading ${title} to nostr.build…`, tone: "warn" });
@@ -98,6 +122,7 @@ export function PublishPanel({
         description,
         tTag: kind,
         relays,
+        sourcePath: row.path,
       });
       setAccepted(new Set(res.acceptedBy));
       setRejected(new Set(res.rejected.map((r) => r.relay)));
@@ -195,6 +220,11 @@ export function PublishPanel({
         })}
       </div>
 
+      {blocked && !err && (
+        <p className="text-[11px] text-muted">
+          Not publishable: {blocked}.
+        </p>
+      )}
       {err && <p className="text-[11px] text-alert font-mono break-all">{err}</p>}
 
       <button
