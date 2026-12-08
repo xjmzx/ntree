@@ -17,7 +17,7 @@ ndisc's `published.json` manifest, and `~/.config/ndisc-suite/roots.json`).
 > The **0.2.7** entry covers a six-week, 37-commit stretch that was tagged only
 > at the end of it.
 
-## Unreleased
+## 0.5.0 — 2026-12-09
 
 ### Added — more than one library folder
 
