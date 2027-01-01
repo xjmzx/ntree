@@ -17,6 +17,22 @@ ndisc's `published.json` manifest, and `~/.config/ndisc-suite/roots.json`).
 > The **0.2.7** entry covers a six-week, 37-commit stretch that was tagged only
 > at the end of it.
 
+## 0.6.0 — 2027-01-01
+
+### Changed
+
+- **The video page covers every library folder.** It only showed the library in
+  use on the home page, so videos in `music_mixes` were missing with nothing to
+  say so. It now lists the main library and every `type: "source"` folder in
+  `roots.json`, says how many videos each has, and names a folder that isn't
+  there. Videos that need work come first.
+
+### Fixed
+
+- **A converted video's original can't replace an earlier one in the backup
+  folder.** All libraries share that folder, so a name already taken there now
+  gets a number. The backup folder must be outside every library folder.
+
 ## 0.5.0 — 2026-12-09
 
 ### Added — more than one library folder

@@ -88,6 +88,7 @@ export type VideoBucket =
 
 export interface VideoRow {
   path: string;
+  root: string; // the library folder it was found under
   vcodec: string | null;
   acodec: string | null;
   container: string;
@@ -95,16 +96,23 @@ export interface VideoRow {
   bucket: VideoBucket;
 }
 
-/** Read-only census: probe every video under `root` and bucket it (plays /
+export interface VideoCensusResult {
+  rows: VideoRow[];
+  /** Library folders that aren't there (a drive not mounted?). */
+  missing: string[];
+}
+
+/** Read-only census: probe every video under `roots` and bucket it (plays /
  *  remux / audioFix / transcode). Nothing is modified. */
-export async function classifyVideos(root: string): Promise<VideoRow[]> {
-  return invoke<VideoRow[]>("classify_videos", { root });
+export async function classifyVideos(roots: string[]): Promise<VideoCensusResult> {
+  return invoke<VideoCensusResult>("classify_videos", { roots });
 }
 
 // --- normalize videos (Part B: remux / transcode to playable mp4) ---
 
 export interface NormalizeItem {
   path: string;
+  root: string;
   bucket: VideoBucket; // remux | audioFix | transcode
 }
 
@@ -137,10 +145,10 @@ export interface NormalizeReport {
  *  parallel backup tree (never deleted). Writes files. */
 export async function normalizeVideos(
   items: NormalizeItem[],
-  root: string,
+  roots: string[],
   backupRoot: string,
 ): Promise<NormalizeReport> {
-  return invoke<NormalizeReport>("normalize_videos", { items, root, backupRoot });
+  return invoke<NormalizeReport>("normalize_videos", { items, roots, backupRoot });
 }
 
 export async function cancelNormalize(): Promise<void> {

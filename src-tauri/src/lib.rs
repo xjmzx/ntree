@@ -959,6 +959,8 @@ fn video_bucket(
 #[serde(rename_all = "camelCase")]
 struct VideoRow {
     path: String,
+    /// The library folder it was found under, as it was passed in.
+    root: String,
     vcodec: Option<String>,
     acodec: Option<String>,
     container: String,
@@ -966,22 +968,44 @@ struct VideoRow {
     bucket: VideoBucket,
 }
 
-/// Walk the root, probe every video file, and bucket it. Read-only census for
-/// the Normalize-videos plan — nothing is modified.
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct VideoCensus {
+    rows: Vec<VideoRow>,
+    /// Library folders that aren't there (a drive not mounted?), so the page
+    /// can say so instead of showing a shorter list.
+    missing: Vec<String>,
+}
+
+/// Every video under `roots`, each paired with its library folder, in path
+/// order. A file reachable from two of them (one inside the other) is listed
+/// once, under the deeper one.
+fn videos_under(roots: &[String]) -> Vec<(PathBuf, String)> {
+    let mut by_depth: Vec<&String> = roots.iter().collect();
+    by_depth.sort_by_key(|r| std::cmp::Reverse(Path::new(r).components().count()));
+    let mut found: BTreeMap<PathBuf, String> = BTreeMap::new();
+    for root in by_depth {
+        for e in WalkDir::new(root).into_iter().filter_map(|e| e.ok()) {
+            if e.file_type().is_file() && has_video_ext(e.path()) {
+                found.entry(e.into_path()).or_insert_with(|| root.clone());
+            }
+        }
+    }
+    found.into_iter().collect()
+}
+
+/// Walk every library folder, probe each video file, and bucket it. Read-only
+/// census for the Normalize-videos plan — nothing is modified.
 #[tauri::command]
-async fn classify_videos(root: String) -> Result<Vec<VideoRow>, String> {
+async fn classify_videos(roots: Vec<String>) -> Result<VideoCensus, String> {
     require_tools(&["ffprobe"])?;
     tauri::async_runtime::spawn_blocking(move || {
-        let root_pb = PathBuf::from(&root);
-        if !root_pb.is_dir() {
-            return Err(format!("not a directory: {root}"));
+        let (there, missing): (Vec<String>, Vec<String>) =
+            roots.into_iter().partition(|r| Path::new(r).is_dir());
+        if there.is_empty() {
+            return Err(format!("not a directory: {}", missing.join(", ")));
         }
-        let files: Vec<PathBuf> = WalkDir::new(&root_pb)
-            .into_iter()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().is_file() && has_video_ext(e.path()))
-            .map(|e| e.path().to_path_buf())
-            .collect();
+        let files = videos_under(&there);
 
         let worker_count = available_parallelism()
             .ok()
@@ -995,7 +1019,7 @@ async fn classify_videos(root: String) -> Result<Vec<VideoRow>, String> {
         let rows: Vec<VideoRow> = pool.install(|| {
             files
                 .par_iter()
-                .map(|p| {
+                .map(|(p, root)| {
                     let ext = p
                         .extension()
                         .and_then(|x| x.to_str())
@@ -1015,6 +1039,7 @@ async fn classify_videos(root: String) -> Result<Vec<VideoRow>, String> {
                     };
                     VideoRow {
                         path: p.to_string_lossy().into_owned(),
+                        root: root.clone(),
                         vcodec,
                         acodec,
                         container: ext,
@@ -1024,7 +1049,7 @@ async fn classify_videos(root: String) -> Result<Vec<VideoRow>, String> {
                 })
                 .collect()
         });
-        Ok(rows)
+        Ok(VideoCensus { rows, missing })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1051,6 +1076,8 @@ impl NormalizeCancel {
 #[serde(rename_all = "camelCase")]
 struct NormalizeItem {
     path: String,
+    /// The library folder it belongs to: its backup keeps the path below this.
+    root: String,
     /// "remux" | "audioFix" | "transcode" (from the census).
     bucket: String,
 }
@@ -1118,6 +1145,25 @@ fn ffmpeg_args_for(bucket: &str) -> Option<&'static [&'static str]> {
     }
 }
 
+/// Where an original goes in the backup folder: its path below its library
+/// folder. All libraries share one backup folder, and a rename replaces what is
+/// already there, so a taken name gets a number rather than losing the earlier
+/// original.
+fn backup_path(backup_root: &Path, root: &Path, src: &Path) -> Option<PathBuf> {
+    let first = backup_root.join(src.strip_prefix(root).ok()?);
+    if !first.exists() {
+        return Some(first);
+    }
+    let stem = first.file_stem()?.to_string_lossy().into_owned();
+    let ext = first
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    (2..1000)
+        .map(|n| first.with_file_name(format!("{stem} ({n}){ext}")))
+        .find(|p| !p.exists())
+}
+
 /// Convert one video. Returns the outcome plus, on failure, WHY.
 ///
 /// The reason matters: a permission problem and a corrupt file both used to
@@ -1127,7 +1173,6 @@ fn ffmpeg_args_for(bucket: &str) -> Option<&'static [&'static str]> {
 /// nothing on screen to say so.)
 fn normalize_one(
     item: &NormalizeItem,
-    root: &Path,
     backup_root: &Path,
 ) -> (NormalizeOutcome, Option<String>) {
     let fail = |msg: String| (NormalizeOutcome::Failed, Some(msg));
@@ -1141,6 +1186,10 @@ fn normalize_one(
     let (Some(dir), Some(stem)) = (src.parent(), src.file_stem().and_then(|s| s.to_str()))
     else {
         return fail("cannot read the file's folder or name".into());
+    };
+    // Settled before the slow part, so a bad path fails at once.
+    let Some(backup_dest) = backup_path(backup_root, Path::new(&item.root), src) else {
+        return fail("no place for the original in the backup folder".into());
     };
     let out = dir.join(format!("{stem}.mp4"));
     // Don't clobber an unrelated existing stem.mp4 (when converting e.g. a .mpg
@@ -1160,10 +1209,7 @@ fn normalize_one(
 
     match run_with_timeout(cmd, Duration::from_secs(NORMALIZE_TIMEOUT_SECS)) {
         RunOutcome::Ok(o) if o.status.success() => {
-            // Back up the original (preserving its relpath under the library),
-            // then move the new mp4 into its place.
-            let rel = src.strip_prefix(root).unwrap_or(src);
-            let backup_dest = backup_root.join(rel);
+            // Back up the original, then move the new mp4 into its place.
             if let Some(p) = backup_dest.parent() {
                 if let Err(e) = fs::create_dir_all(p) {
                     let _ = fs::remove_file(&tmp);
@@ -1203,27 +1249,28 @@ fn normalize_one(
 #[tauri::command]
 async fn normalize_videos(
     items: Vec<NormalizeItem>,
-    root: String,
+    roots: Vec<String>,
     backup_root: String,
     app: AppHandle,
     cancel: tauri::State<'_, NormalizeCancel>,
 ) -> Result<NormalizeReport, String> {
     require_tools(&["ffmpeg"])?;
-    let root_pb = PathBuf::from(&root);
     let backup_pb = PathBuf::from(&backup_root);
     if backup_root.trim().is_empty() {
         return Err("choose a backup folder for the originals".into());
     }
-    if !root_pb.is_dir() {
-        return Err(format!("library root not found: {root}"));
-    }
-    if backup_pb == root_pb || backup_pb.starts_with(&root_pb) || root_pb.starts_with(&backup_pb) {
-        return Err("the backup folder must be outside the library root".into());
+    // Against every library folder, not only the ones being converted: a backup
+    // inside any of them would be scanned back in as new videos.
+    for root in roots.iter().chain(items.iter().map(|i| &i.root)) {
+        let root_pb = Path::new(root);
+        if backup_pb.starts_with(root_pb) || root_pb.starts_with(&backup_pb) {
+            return Err(format!("the backup folder must be outside the library folder {root}"));
+        }
     }
     let flag = cancel.0.clone();
     flag.store(false, Ordering::Relaxed);
     tauri::async_runtime::spawn_blocking(move || {
-        normalize_inner(items, root_pb, backup_pb, app, flag)
+        normalize_inner(items, backup_pb, app, flag)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1236,7 +1283,6 @@ fn cancel_normalize(cancel: tauri::State<NormalizeCancel>) {
 
 fn normalize_inner(
     items: Vec<NormalizeItem>,
-    root: PathBuf,
     backup_root: PathBuf,
     app: AppHandle,
     cancel: Arc<AtomicBool>,
@@ -1260,7 +1306,7 @@ fn normalize_inner(
         let (outcome, reason) = if cancel.load(Ordering::Relaxed) {
             (NormalizeOutcome::Cancelled, None)
         } else {
-            normalize_one(item, &root, &backup_root)
+            normalize_one(item, &backup_root)
         };
         let name = Path::new(&item.path)
             .file_name()
@@ -3799,5 +3845,84 @@ mod library_source_tests {
         assert!(publish_block_from("/data/music/New/Album/a.flac", &c, &s).is_none());
         // Component-wise: /data/music_mixes is not under /data/music.
         assert!(publish_block_from("/data/music_mixes_x/a.mp3", &c, &s).is_none());
+    }
+}
+
+#[cfg(test)]
+mod video_library_tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("ntree-video-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn put(p: &Path, text: &str) {
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+
+    #[test]
+    fn videos_come_from_every_library_and_are_listed_once() {
+        let d = scratch("walk");
+        let (music, mixes, inner) = (d.join("music"), d.join("music_mixes"), d.join("music/live"));
+        put(&music.join("A/one.mp4"), "");
+        put(&music.join("A/cover.jpg"), "");
+        put(&inner.join("two.mkv"), "");
+        put(&mixes.join("V/three.avi"), "");
+        let s = |p: &Path| p.to_string_lossy().into_owned();
+        let got = videos_under(&[s(&music), s(&mixes), s(&inner)]);
+        let want = vec![
+            (music.join("A/one.mp4"), s(&music)),
+            (inner.join("two.mkv"), s(&inner)),
+            (mixes.join("V/three.avi"), s(&mixes)),
+        ];
+        assert_eq!(got, want);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_backup_never_replaces_an_earlier_original() {
+        let d = scratch("backup");
+        let (backup, music, mixes) = (d.join("b"), d.join("music"), d.join("mixes"));
+        let at = |root: &Path| backup_path(&backup, root, &root.join("VA/X/mix.mkv"));
+        assert_eq!(at(&music), Some(backup.join("VA/X/mix.mkv")));
+        put(&backup.join("VA/X/mix.mkv"), "from music");
+        assert_eq!(at(&mixes), Some(backup.join("VA/X/mix (2).mkv")));
+        put(&backup.join("VA/X/mix (2).mkv"), "from mixes");
+        assert_eq!(at(&mixes), Some(backup.join("VA/X/mix (3).mkv")));
+        // A file outside its library has no place in the backup.
+        assert_eq!(backup_path(&backup, &music, &mixes.join("a.mkv")), None);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Needs ffmpeg and a real video: NTREE_TEST_LIBRARY is a folder of COPIES.
+    /// Its files are converted in place and the originals moved beside it.
+    #[test]
+    #[ignore]
+    fn converts_a_copied_library() {
+        let root = std::env::var("NTREE_TEST_LIBRARY").unwrap();
+        let backup = PathBuf::from(format!("{}_backup", root.trim_end_matches('/')));
+        let census = || {
+            tauri::async_runtime::block_on(classify_videos(vec![root.clone(), "/no/such".into()]))
+                .unwrap()
+        };
+        let before = census();
+        assert_eq!(before.missing, vec!["/no/such".to_string()]);
+        for r in &before.rows {
+            assert!(matches!(r.bucket, VideoBucket::Remux), "{}", r.path);
+            let item = NormalizeItem {
+                path: r.path.clone(),
+                root: r.root.clone(),
+                bucket: "remux".into(),
+            };
+            let (outcome, why) = normalize_one(&item, &backup);
+            assert!(outcome == NormalizeOutcome::Converted, "{why:?}");
+        }
+        let after = census();
+        assert_eq!(after.rows.len(), before.rows.len());
+        assert!(after.rows.iter().all(|r| matches!(r.bucket, VideoBucket::Plays)));
     }
 }

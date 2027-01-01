@@ -115,6 +115,9 @@ export interface Library {
   defaultPublishRelay: string;
   /** Extra library folders from the suite's roots.json (not the main one). */
   extraSources: LibrarySource[];
+  /** Every library folder, the main one first. The video page covers them all,
+   *  whichever one is in use. */
+  allRoots: { name: string; path: string }[];
   /** The extra source in use, or null for the main library. */
   activeSource: LibrarySource | null;
   /** "" for the main library, else an extra source's name. */
@@ -151,6 +154,13 @@ export function useLibrary(): Library {
   const extraSources = useMemo(
     () => sources.filter((s) => normPath(s.path) !== normPath(mainRoot)),
     [sources, mainRoot],
+  );
+  const allRoots = useMemo(
+    () => [
+      { name: "library", path: normPath(mainRoot) },
+      ...extraSources.map((s) => ({ name: s.name, path: normPath(s.path) })),
+    ],
+    [mainRoot, extraSources],
   );
   const activeSource = sourceName
     ? (extraSources.find((s) => s.name === sourceName) ?? null)
@@ -213,6 +223,7 @@ export function useLibrary(): Library {
     libRoot,
     defaultPublishRelay: DEFAULT_PUBLISH_RELAY,
     extraSources,
+    allRoots,
     activeSource,
     setSourceName,
     reportSource: activeSource ? activeSource.name : null,

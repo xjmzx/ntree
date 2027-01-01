@@ -127,6 +127,7 @@ export default function App() {
     relays,
     libRoot,
     extraSources,
+    allRoots,
     activeSource,
     setSourceName,
     reportSource,
@@ -1066,7 +1067,7 @@ export default function App() {
       ) : view === "table" ? (
         <TableView report={report} />
       ) : view === "video" ? (
-        <VideoCensus root={report?.root ?? root} />
+        <VideoCensus libraries={allRoots} ready={sourcesReady} />
       ) : (
       <div className="flex-1 min-h-0 flex flex-col gap-4">
         {/* Slim top strip — Source (scan config) and Destination (sample

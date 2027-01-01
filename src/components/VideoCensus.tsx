@@ -71,20 +71,38 @@ function relpath(path: string, root: string) {
   return path;
 }
 
-export function VideoCensus({ root }: { root: string }) {
+/** Covers every library folder at once (the main one first), whichever one is
+ *  in use on the home page. `ready`: roots.json has been read. */
+export function VideoCensus({
+  libraries,
+  ready,
+}: {
+  libraries: { name: string; path: string }[];
+  ready: boolean;
+}) {
+  const root = libraries[0]?.path ?? "";
+  const roots = useMemo(() => libraries.map((l) => l.path), [libraries]);
+  const nameOf = (path: string) =>
+    libraries.find((l) => l.path === path)?.name ?? path;
   const [rows, setRows] = useState<VideoRow[] | null>(null);
+  const [missing, setMissing] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(() => {
-    if (!root) return;
+    if (!ready || !root) return;
     setLoading(true);
     setError(null);
-    classifyVideos(root)
-      .then(setRows)
+    classifyVideos(roots)
+      .then((c) => {
+        // What needs work first; path order within each.
+        const todo = (r: VideoRow) => (r.bucket === "plays" ? 1 : 0);
+        setRows([...c.rows].sort((a, b) => todo(a) - todo(b)));
+        setMissing(c.missing);
+      })
       .catch((e) => setError(String(e)))
       .finally(() => setLoading(false));
-  }, [root]);
+  }, [ready, root, roots]);
 
   useEffect(() => {
     load();
@@ -141,7 +159,7 @@ export function VideoCensus({ root }: { root: string }) {
     () =>
       (rows ?? [])
         .filter((r) => NEEDS_WORK.includes(r.bucket) && selected.has(r.bucket))
-        .map((r) => ({ path: r.path, bucket: r.bucket })),
+        .map((r) => ({ path: r.path, root: r.root, bucket: r.bucket })),
     [rows, selected],
   );
 
@@ -165,7 +183,7 @@ export function VideoCensus({ root }: { root: string }) {
     setReport(null);
     setProgress(null);
     try {
-      const rep = await normalizeVideos(workItems, root, backupRoot);
+      const rep = await normalizeVideos(workItems, roots, backupRoot);
       setReport(rep);
       setPhase("done");
       load(); // re-probe so converted files re-bucket as "plays"
@@ -187,6 +205,19 @@ export function VideoCensus({ root }: { root: string }) {
         {rows && (
           <span className="text-muted shrink-0">
             {rows.length} files · {needsWork} need work
+          </span>
+        )}
+        {rows && libraries.length > 1 && (
+          <span className="text-muted/70 truncate min-w-0">
+            {libraries
+              .filter((l) => !missing.includes(l.path))
+              .map((l) => `${l.name} ${rows.filter((r) => r.root === l.path).length}`)
+              .join(" · ")}
+          </span>
+        )}
+        {missing.length > 0 && (
+          <span className="text-warn truncate min-w-0" title="A drive not mounted?">
+            not found: {missing.join(", ")}
           </span>
         )}
         <div className="flex items-center gap-3 ml-auto">
@@ -246,7 +277,7 @@ export function VideoCensus({ root }: { root: string }) {
           </div>
         ) : rows && rows.length === 0 ? (
           <div className="px-4 py-6 text-sm text-muted">
-            No video files under the library root.
+            No video files in the library folders.
           </div>
         ) : (
           (rows ?? []).map((r) => {
@@ -262,7 +293,10 @@ export function VideoCensus({ root }: { root: string }) {
                 )}
               >
                 <span className="truncate text-fg/85" title={r.path}>
-                  {relpath(r.path, root)}
+                  {r.root !== root && (
+                    <span className="text-muted">{nameOf(r.root)}: </span>
+                  )}
+                  {relpath(r.path, r.root)}
                 </span>
                 <span className="truncate text-fg/70">{r.vcodec ?? "—"}</span>
                 <span className="truncate text-fg/70">{r.acodec ?? "—"}</span>
@@ -398,7 +432,7 @@ export function VideoCensus({ root }: { root: string }) {
               <button
                 type="button"
                 onClick={pickBackup}
-                title="Where originals are moved (must be outside the library root)"
+                title="Where originals are moved (must be outside every library folder)"
                 className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-surface/60 hover:bg-surface text-fg/80 min-w-0"
               >
                 <FolderOpen size={12} className="shrink-0" />
