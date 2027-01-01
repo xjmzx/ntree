@@ -28,6 +28,7 @@ import { PublishPanel } from "./components/PublishPanel";
 import { CollapsedStrip } from "./components/CollapsedStrip";
 import { DotCluster } from "./components/LeafIcon";
 import { ToolbarIconButton } from "./components/ToolbarIconButton";
+import { SourceSwitch } from "./components/SourceSwitch";
 import { StatsView } from "./components/StatsView";
 import { TableView } from "./components/TableView";
 import { VideoCensus } from "./components/VideoCensus";
@@ -128,6 +129,8 @@ export default function App() {
     libRoot,
     extraSources,
     allRoots,
+    mainRoot,
+    titleSuffix,
     activeSource,
     setSourceName,
     reportSource,
@@ -907,6 +910,17 @@ export default function App() {
     };
   }, [report, filteredRows, libRoot, anyFilter]);
 
+  // Shown on the home page and the quality page: both follow the library in use.
+  const sourceSwitch = (
+    <SourceSwitch
+      mainPath={mainRoot}
+      extraSources={extraSources}
+      activeSource={activeSource}
+      onPick={setSourceName}
+      disabled={scanState.active || !!sampling}
+    />
+  );
+
   return (
     <div className="h-screen p-6 max-w-[1500px] mx-auto flex flex-col gap-4 overflow-y-auto">
       <header className="shrink-0 rounded-lg bg-panel shadow-md
@@ -1063,7 +1077,12 @@ export default function App() {
       </header>
 
       {view === "stats" ? (
-        <StatsView counts={counts} rows={report?.rows ?? []} />
+        <StatsView
+          counts={counts}
+          rows={report?.rows ?? []}
+          titleSuffix={titleSuffix}
+          right={sourceSwitch}
+        />
       ) : view === "table" ? (
         <TableView report={report} />
       ) : view === "video" ? (
@@ -1081,37 +1100,7 @@ export default function App() {
               <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-[0.15em] text-muted font-semibold mb-2">
                 <ArrowRightLeft size={13} className="text-accent" />
                 Source
-                {/* Library sources from the suite's roots.json. Each has its
-                    own clip folder and saved scan; switching swaps all three. */}
-                {extraSources.length > 0 && (
-                  <span className="ml-auto flex items-center gap-1 normal-case tracking-normal font-normal">
-                    {[null, ...extraSources].map((s) => {
-                      const on = s ? activeSource?.name === s.name : !activeSource;
-                      return (
-                        <button
-                          key={s?.name ?? ""}
-                          type="button"
-                          disabled={scanState.active || !!sampling}
-                          onClick={() => setSourceName(s?.name ?? "")}
-                          title={
-                            s
-                              ? `${s.path}` +
-                                (s.clips ? ` → clips in ${s.clips}` : " — no clip folder in roots.json") +
-                                (s.exists ? "" : " · not found (a drive not mounted?)")
-                              : `${root} — the main library`
-                          }
-                          className={cn(
-                            "px-1.5 py-0.5 rounded text-[10px] transition-colors disabled:opacity-50",
-                            on ? "bg-accent text-bg" : "bg-surface text-muted hover:text-fg",
-                            s && !s.exists && "text-warn",
-                          )}
-                        >
-                          {s ? s.name : "library"}
-                        </button>
-                      );
-                    })}
-                  </span>
-                )}
+                <span className="ml-auto">{sourceSwitch}</span>
               </div>
               <ScannerControls
                 bare
@@ -1393,7 +1382,7 @@ export default function App() {
               + tree. Always the center column; clicking a track row selects it
               into the Sample panel on the left. */}
           <Section
-            title="Library"
+            title={`Library${titleSuffix}`}
             icon={<FolderTree size={16} />}
             className="min-w-0 min-h-0"
             contentClassName="flex-1 min-h-0 flex flex-col gap-3"

@@ -220,6 +220,20 @@ today with only file-metadata tags, so the plumbing is half-done:
   constant 10 s (`SAMPLE_SECS`); once variable-length sampling exists, read the
   real length from the `.<secs>s.flac` clip, the way `nsmpl` already does.
 
+### Possible later: a "Worth a look" list
+
+Not decided. The quality page gives totals but never says which releases are
+behind them. A list by release, from the saved scans, could hold:
+
+- lossless files that look like transcodes, with releases where every track
+  does first (one odd track is often only a quiet or old recording);
+- hi-res files with nothing extra in them (`hires: UPSCALED`), which the page
+  doesn't mention today;
+- low-bitrate lossy files, as candidates for a better copy;
+- releases that are part lossless, part lossy.
+
+Related: the same figures by ndisc collection, in the collection's colour.
+
 ## Caveats
 
 Spectral cutoff is a heuristic; pure drone / sub-bass / silent ambient

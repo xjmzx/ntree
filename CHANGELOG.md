@@ -17,6 +17,14 @@ ndisc's `published.json` manifest, and `~/.config/ndisc-suite/roots.json`).
 > The **0.2.7** entry covers a six-week, 37-commit stretch that was tagged only
 > at the end of it.
 
+## 0.6.1 — 2027-01-01
+
+### Changed
+
+- **The Library and Library quality stats headings name the library in use**,
+  such as *Library (Mixes)*. Both always followed the switch under *Source*, but
+  nothing said so. The quality page now has that switch too.
+
 ## 0.6.0 — 2027-01-01
 
 ### Changed

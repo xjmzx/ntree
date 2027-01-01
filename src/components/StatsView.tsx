@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { LineChart } from "lucide-react";
 import { Section } from "./Section";
 import { cn } from "../lib/cn";
@@ -8,6 +9,10 @@ interface StatsViewProps {
   counts: Record<Verdict, number>;
   /** Every scanned row — the source of the technical breakdowns below. */
   rows: ScanRow[];
+  /** Which library these are, for the heading: "" or " (Mixes)". */
+  titleSuffix: string;
+  /** The library switch. */
+  right?: ReactNode;
 }
 
 /** Lossy codecs have no bit depth; lossless ones have no meaningful bitrate
@@ -48,7 +53,7 @@ function bitrateBucket(bps: number): string {
 // Placeholder stats page — the lossy-vs-lossless picture from the scan's
 // spectral verdicts. Borrows ndisc's StatsView chrome (Section cards, digital
 // tone). More breakdowns (by artist, over time, vs format label) to come.
-export function StatsView({ counts, rows }: StatsViewProps) {
+export function StatsView({ counts, rows, titleSuffix, right }: StatsViewProps) {
   const total = VERDICT_META.reduce((s, v) => s + counts[v.key], 0);
   const pct = (n: number) => (total ? (100 * n) / total : 0);
   const fmtPct = (n: number) => `${pct(n).toFixed(pct(n) < 10 ? 1 : 0)}%`;
@@ -84,7 +89,8 @@ export function StatsView({ counts, rows }: StatsViewProps) {
   return (
     <div className="flex-1 min-h-0 overflow-auto flex flex-col gap-4">
       <Section
-        title="Library quality"
+        title={`Library quality stats${titleSuffix}`}
+        right={right}
         icon={<LineChart size={16} />}
         className="border-digital/30"
         contentClassName="flex flex-col gap-4"

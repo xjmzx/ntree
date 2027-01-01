@@ -118,6 +118,11 @@ export interface Library {
   /** Every library folder, the main one first. The video page covers them all,
    *  whichever one is in use. */
   allRoots: { name: string; path: string }[];
+  /** The main library's folder, whichever one is in use. */
+  mainRoot: string;
+  /** For a heading: "" for the main library, " (Mixes)" for an extra one. It
+   *  goes by the collection ndisc files it into, else its roots.json name. */
+  titleSuffix: string;
   /** The extra source in use, or null for the main library. */
   activeSource: LibrarySource | null;
   /** "" for the main library, else an extra source's name. */
@@ -224,6 +229,10 @@ export function useLibrary(): Library {
     defaultPublishRelay: DEFAULT_PUBLISH_RELAY,
     extraSources,
     allRoots,
+    mainRoot,
+    titleSuffix: activeSource
+      ? ` (${activeSource.collection ?? activeSource.name})`
+      : "",
     activeSource,
     setSourceName,
     reportSource: activeSource ? activeSource.name : null,
